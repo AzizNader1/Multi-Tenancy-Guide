@@ -8,6 +8,7 @@
 > **Target:** .NET 8/9, EF Core 8, ASP.NET Core minimal APIs, Azure/AWS primitives.
 > **Length:** ~50,000+ words across 7 progressive stages.
 > **Audience:** Developers at every level — read top to bottom, or jump to your current stage.
+> **API style (this edition):** All code examples in this edition use **Controller-based APIs** (`[ApiController]` classes with attribute routing and constructor injection) instead of Minimal APIs. The routes, payloads, and behavior are identical — every `curl` example in the guide works exactly as written. Wherever an example says "Replace `Program.cs`", the block also includes a `Controllers/*.cs` file for the endpoints, wired in with two lines: `builder.Services.AddControllers()` and `app.MapControllers()`.
 
 ---
 
@@ -54,7 +55,9 @@ When you see this:
 // Program.cs
 var builder = WebApplication.CreateBuilder(args);
 // ... (add services here)
+builder.Services.AddControllers();  // Register controller services
 var app = builder.Build();
+app.MapControllers();  // Route incoming requests to controllers
 app.Run();
 ```
 
@@ -442,13 +445,29 @@ code .
 This creates a minimal ASP.NET Core project. Open `Program.cs` and you'll see:
 
 ```csharp
+// Program.cs
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddControllers();  // Register controller services
+
 var app = builder.Build();
 
-app.MapGet("/", () => "Hello, World!");
+app.MapControllers();  // Route incoming requests to controllers
 
 app.Run();
+
+// Controllers/HelloController.cs
+using Microsoft.AspNetCore.Mvc;
+
+[ApiController]
+public class HelloController : ControllerBase
+{
+    // GET /
+    [HttpGet("/")]
+    public string Hello() => "Hello, World!";
+}
 ```
+
+> **Controller note:** The plain `dotnet new web` template actually generates a Minimal API — it puts `app.MapGet("/", () => "Hello, World!");` directly in `Program.cs`. In this controller-based edition, the endpoint moves into `Controllers/HelloController.cs`, and `Program.cs` gains two wiring lines: `builder.Services.AddControllers()` registers the MVC controller services, and `app.MapControllers()` maps incoming requests to controller actions. (If you prefer, `dotnet new webapi --use-controllers` scaffolds this wiring for you automatically.)
 
 ### Step 2: Run the App
 
@@ -470,37 +489,53 @@ Open `http://localhost:5000` in your browser. You'll see "Hello, World!".
 Replace `Program.cs` with:
 
 ```csharp
+// Program.cs
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddControllers();  // Register controller services
+
 var app = builder.Build();
 
-// In-memory storage (will lose data on restart)
-var todos = new List<TodoItem>
-{
-    new(1, "Learn .NET", true),
-    new(2, "Build SaaS", false)
-};
-
-// List all todos
-app.MapGet("/todos", () => todos);
-
-// Get one todo
-app.MapGet("/todos/{id}", (int id) =>
-    todos.FirstOrDefault(t => t.Id == id) is { } todo
-        ? Results.Ok(todo)
-        : Results.NotFound());
-
-// Create a todo
-app.MapPost("/todos", (CreateTodoRequest req) =>
-{
-    var todo = new TodoItem(todos.Count + 1, req.Text, false);
-    todos.Add(todo);
-    return Results.Created($"/todos/{todo.Id}", todo);
-});
+app.MapControllers();  // Route incoming requests to controllers
 
 app.Run();
 
 record TodoItem(int Id, string Text, bool Done);
 record CreateTodoRequest(string Text);
+
+// Controllers/TodosController.cs
+using Microsoft.AspNetCore.Mvc;
+
+[ApiController]
+[Route("todos")]  // URLs stay exactly /todos and /todos/{id}
+public class TodosController : ControllerBase
+{
+    // In-memory storage (will lose data on restart)
+    private static readonly List<TodoItem> todos = new()
+    {
+        new(1, "Learn .NET", true),
+        new(2, "Build SaaS", false)
+    };
+
+    // List all todos
+    [HttpGet]
+    public IActionResult GetAll() => Ok(todos);
+
+    // Get one todo
+    [HttpGet("{id}")]
+    public IActionResult GetById(int id) =>
+        todos.FirstOrDefault(t => t.Id == id) is { } todo
+            ? Ok(todo)
+            : NotFound();
+
+    // Create a todo
+    [HttpPost]
+    public IActionResult Create(CreateTodoRequest req)
+    {
+        var todo = new TodoItem(todos.Count + 1, req.Text, false);
+        todos.Add(todo);
+        return Created($"/todos/{todo.Id}", todo);
+    }
+}
 ```
 
 Run it and test:
@@ -607,26 +642,41 @@ cd MultiTenantTodo
 Edit `Program.cs`:
 
 ```csharp
+// Program.cs
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddControllers();
+
 var app = builder.Build();
 
-// In-memory storage, now with TenantId
-var todos = new List<TodoItem>
-{
-    new(1, "acme", "Learn .NET", true),
-    new(2, "acme", "Build SaaS", false),
-    new(3, "globex", "Buy milk", false),
-};
-
-// Hardcoded tenant for now
-const string CurrentTenant = "acme";
-
-// List all todos FOR THE CURRENT TENANT
-app.MapGet("/todos", () => todos.Where(t => t.TenantId == CurrentTenant).ToList());
+app.MapControllers();
 
 app.Run();
 
 record TodoItem(int Id, string TenantId, string Text, bool Done);
+
+// Controllers/TodosController.cs
+using Microsoft.AspNetCore.Mvc;
+
+[ApiController]
+[Route("todos")]
+public class TodosController : ControllerBase
+{
+    // In-memory storage, now with TenantId
+    private static readonly List<TodoItem> todos = new()
+    {
+        new(1, "acme", "Learn .NET", true),
+        new(2, "acme", "Build SaaS", false),
+        new(3, "globex", "Buy milk", false),
+    };
+
+    // Hardcoded tenant for now
+    private const string CurrentTenant = "acme";
+
+    // List all todos FOR THE CURRENT TENANT
+    [HttpGet]
+    public IActionResult GetAll() =>
+        Ok(todos.Where(t => t.TenantId == CurrentTenant).ToList());
+}
 ```
 
 ### Step 3: Run and Test
@@ -647,7 +697,7 @@ Notice that item 3 (Globex's "Buy milk") is invisible. The filter `t.TenantId ==
 Edit the file:
 
 ```csharp
-const string CurrentTenant = "globex";  // Changed
+private const string CurrentTenant = "globex";  // Changed (in TodosController)
 ```
 
 Restart and test:
@@ -677,38 +727,54 @@ Let's make the tenant dynamic by putting it in the URL: `/acme/todos`, `/globex/
 ### Step 1: Update the Endpoints
 
 ```csharp
+// Program.cs
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddControllers();
+
 var app = builder.Build();
 
-var todos = new List<TodoItem>
-{
-    new(1, "acme", "Learn .NET", true),
-    new(2, "acme", "Build SaaS", false),
-    new(3, "globex", "Buy milk", false),
-};
-
-// Tenant is now a URL parameter
-app.MapGet("/{tenant}/todos", (string tenant) =>
-    todos.Where(t => t.TenantId == tenant).ToList());
-
-// Create a todo for a specific tenant
-app.MapPost("/{tenant}/todos", (string tenant, CreateTodoRequest req) =>
-{
-    var todo = new TodoItem(todos.Count + 1, tenant, req.Text, false);
-    todos.Add(todo);
-    return Results.Created($"/{tenant}/todos/{todo.Id}", todo);
-});
-
-// Get one todo (must belong to the specified tenant)
-app.MapGet("/{tenant}/todos/{id}", (string tenant, int id) =>
-    todos.FirstOrDefault(t => t.TenantId == tenant && t.Id == id) is { } todo
-        ? Results.Ok(todo)
-        : Results.NotFound());
+app.MapControllers();
 
 app.Run();
 
 record TodoItem(int Id, string TenantId, string Text, bool Done);
 record CreateTodoRequest(string Text);
+
+// Controllers/TenantTodosController.cs
+using Microsoft.AspNetCore.Mvc;
+
+[ApiController]
+[Route("{tenant}/todos")]  // URLs stay exactly /{tenant}/todos and /{tenant}/todos/{id}
+public class TenantTodosController : ControllerBase
+{
+    private static readonly List<TodoItem> todos = new()
+    {
+        new(1, "acme", "Learn .NET", true),
+        new(2, "acme", "Build SaaS", false),
+        new(3, "globex", "Buy milk", false),
+    };
+
+    // Tenant is now a URL parameter — it binds from the route template
+    [HttpGet]
+    public IActionResult List(string tenant) =>
+        Ok(todos.Where(t => t.TenantId == tenant).ToList());
+
+    // Create a todo for a specific tenant
+    [HttpPost]
+    public IActionResult Create(string tenant, CreateTodoRequest req)
+    {
+        var todo = new TodoItem(todos.Count + 1, tenant, req.Text, false);
+        todos.Add(todo);
+        return Created($"/{tenant}/todos/{todo.Id}", todo);
+    }
+
+    // Get one todo (must belong to the specified tenant)
+    [HttpGet("{id}")]
+    public IActionResult GetById(string tenant, int id) =>
+        todos.FirstOrDefault(t => t.TenantId == tenant && t.Id == id) is { } todo
+            ? Ok(todo)
+            : NotFound();
+}
 ```
 
 ### Step 2: Test
@@ -770,54 +836,69 @@ When a browser makes a request to `acme.yourapp.com`, the HTTP `Host` header is 
 ### Step 2: Update the Code
 
 ```csharp
+// Program.cs
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddControllers();
+
 var app = builder.Build();
 
-var todos = new List<TodoItem>
-{
-    new(1, "acme", "Learn .NET", true),
-    new(2, "acme", "Build SaaS", false),
-    new(3, "globex", "Buy milk", false),
-};
-
-// Extract tenant from subdomain
-app.MapGet("/todos", (HttpContext ctx) =>
-{
-    var tenant = ExtractTenantFromHost(ctx.Request.Host.Host);
-    if (tenant is null) return Results.BadRequest("Could not determine tenant");
-
-    return Results.Ok(todos.Where(t => t.TenantId == tenant).ToList());
-});
-
-// Create a todo for the current subdomain's tenant
-app.MapPost("/todos", (HttpContext ctx, CreateTodoRequest req) =>
-{
-    var tenant = ExtractTenantFromHost(ctx.Request.Host.Host);
-    if (tenant is null) return Results.BadRequest("Could not determine tenant");
-
-    var todo = new TodoItem(todos.Count + 1, tenant, req.Text, false);
-    todos.Add(todo);
-    return Results.Created($"/todos/{todo.Id}", todo);
-});
+app.MapControllers();
 
 app.Run();
 
-string? ExtractTenantFromHost(string host)
-{
-    // In production, "yourapp.com" would be your actual domain
-    const string baseDomain = "yourapp.com";
-
-    if (host == baseDomain) return null;  // No subdomain
-    if (host.EndsWith("." + baseDomain, StringComparison.OrdinalIgnoreCase))
-    {
-        var subdomain = host[..^("." + baseDomain).Length];
-        return subdomain.ToLowerInvariant();
-    }
-    return null;
-}
-
 record TodoItem(int Id, string TenantId, string Text, bool Done);
 record CreateTodoRequest(string Text);
+
+// Controllers/TodosController.cs
+using Microsoft.AspNetCore.Mvc;
+
+[ApiController]
+[Route("todos")]
+public class TodosController : ControllerBase
+{
+    private static readonly List<TodoItem> todos = new()
+    {
+        new(1, "acme", "Learn .NET", true),
+        new(2, "acme", "Build SaaS", false),
+        new(3, "globex", "Buy milk", false),
+    };
+
+    // Extract tenant from subdomain
+    [HttpGet]
+    public IActionResult GetAll()
+    {
+        var tenant = ExtractTenantFromHost(Request.Host.Host);
+        if (tenant is null) return BadRequest("Could not determine tenant");
+
+        return Ok(todos.Where(t => t.TenantId == tenant).ToList());
+    }
+
+    // Create a todo for the current subdomain's tenant
+    [HttpPost]
+    public IActionResult Create(CreateTodoRequest req)
+    {
+        var tenant = ExtractTenantFromHost(Request.Host.Host);
+        if (tenant is null) return BadRequest("Could not determine tenant");
+
+        var todo = new TodoItem(todos.Count + 1, tenant, req.Text, false);
+        todos.Add(todo);
+        return Created($"/todos/{todo.Id}", todo);
+    }
+
+    private static string? ExtractTenantFromHost(string host)
+    {
+        // In production, "yourapp.com" would be your actual domain
+        const string baseDomain = "yourapp.com";
+
+        if (host == baseDomain) return null;  // No subdomain
+        if (host.EndsWith("." + baseDomain, StringComparison.OrdinalIgnoreCase))
+        {
+            var subdomain = host[..^("." + baseDomain).Length];
+            return subdomain.ToLowerInvariant();
+        }
+        return null;
+    }
+}
 ```
 
 ### Step 3: Test Locally with Host Headers
@@ -868,17 +949,34 @@ With wildcard DNS, `acme.yourapp.com` and `globex.yourapp.com` both point to you
 A third approach: pass the tenant in a custom HTTP header. This is common for API-only services.
 
 ```csharp
-app.MapGet("/todos", (HttpContext ctx) =>
-{
-    if (!ctx.Request.Headers.TryGetValue("X-Tenant-Id", out var tenantHeader)
-        || string.IsNullOrEmpty(tenantHeader))
-    {
-        return Results.BadRequest("X-Tenant-Id header is required");
-    }
+// Controllers/TodosController.cs — a third approach: read the tenant
+// from a custom HTTP header, common for API-only services
+using Microsoft.AspNetCore.Mvc;
 
-    var tenant = tenantHeader.ToString();
-    return Results.Ok(todos.Where(t => t.TenantId == tenant).ToList());
-});
+[ApiController]
+[Route("todos")]
+public class TodosController : ControllerBase
+{
+    private static readonly List<TodoItem> todos = new()
+    {
+        new(1, "acme", "Learn .NET", true),
+        new(2, "acme", "Build SaaS", false),
+        new(3, "globex", "Buy milk", false),
+    };
+
+    [HttpGet]
+    public IActionResult GetAll()
+    {
+        if (!Request.Headers.TryGetValue("X-Tenant-Id", out var tenantHeader)
+            || string.IsNullOrEmpty(tenantHeader))
+        {
+            return BadRequest("X-Tenant-Id header is required");
+        }
+
+        var tenant = tenantHeader.ToString();
+        return Ok(todos.Where(t => t.TenantId == tenant).ToList());
+    }
+}
 ```
 
 Test:
@@ -934,12 +1032,14 @@ The JWT claim is the most authoritative source of truth — once the user is aut
 Let me show you the #1 mistake beginners make. Consider this code:
 
 ```csharp
-app.MapGet("/todos/{id}", (string tenant, int id) =>
+// Inside TenantTodosController — consider this action:
+[HttpGet("{tenant}/todos/{id}")]
+public IActionResult GetById(string tenant, int id)
 {
     // BUG: Forgot to filter by tenant!
     var todo = todos.FirstOrDefault(t => t.Id == id);
-    return todo is { } ? Results.Ok(todo) : Results.NotFound();
-});
+    return todo is { } ? Ok(todo) : NotFound();
+}
 ```
 
 Can you spot the bug? The endpoint accepts a `tenant` parameter but doesn't use it in the filter. A Globex user could call `/globex/todos/1` and see Acme's to-do item #1.
@@ -979,13 +1079,13 @@ cd TodoApp
 Replace `Program.cs`:
 
 ```csharp
+// Program.cs
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddControllers();  // Register controller services
+
 var app = builder.Build();
 
-// Fake "database"
-var todos = new List<TodoItem>();
 var validTenants = new HashSet<string> { "acme", "globex", "initech" };
-var nextId = 1;
 
 // Middleware: extract tenant from subdomain
 app.Use(async (ctx, next) =>
@@ -1005,53 +1105,7 @@ app.Use(async (ctx, next) =>
     await next();
 });
 
-// List todos
-app.MapGet("/todos", (HttpContext ctx) =>
-{
-    var tenant = (string)ctx.Items["Tenant"]!;
-    return Results.Ok(todos.Where(t => t.TenantId == tenant).ToList());
-});
-
-// Get one todo
-app.MapGet("/todos/{id}", (HttpContext ctx, int id) =>
-{
-    var tenant = (string)ctx.Items["Tenant"]!;
-    var todo = todos.FirstOrDefault(t => t.TenantId == tenant && t.Id == id);
-    return todo is { } ? Results.Ok(todo) : Results.NotFound();
-});
-
-// Create todo
-app.MapPost("/todos", (HttpContext ctx, CreateTodoRequest req) =>
-{
-    var tenant = (string)ctx.Items["Tenant"]!;
-    var todo = new TodoItem(nextId++, tenant, req.Text, false);
-    todos.Add(todo);
-    return Results.Created($"/todos/{todo.Id}", todo);
-});
-
-// Update todo
-app.MapPut("/todos/{id}", (HttpContext ctx, int id, UpdateTodoRequest req) =>
-{
-    var tenant = (string)ctx.Items["Tenant"]!;
-    var todo = todos.FirstOrDefault(t => t.TenantId == tenant && t.Id == id);
-    if (todo is null) return Results.NotFound();
-
-    var updated = todo with { Text = req.Text, Done = req.Done };
-    todos.Remove(todo);
-    todos.Add(updated);
-    return Results.Ok(updated);
-});
-
-// Delete todo
-app.MapDelete("/todos/{id}", (HttpContext ctx, int id) =>
-{
-    var tenant = (string)ctx.Items["Tenant"]!;
-    var todo = todos.FirstOrDefault(t => t.TenantId == tenant && t.Id == id);
-    if (todo is null) return Results.NotFound();
-
-    todos.Remove(todo);
-    return Results.NoContent();
-});
+app.MapControllers();  // Route incoming requests to controllers
 
 app.Run();
 
@@ -1067,6 +1121,71 @@ static string? ExtractTenant(string host)
 record TodoItem(int Id, string TenantId, string Text, bool Done);
 record CreateTodoRequest(string Text);
 record UpdateTodoRequest(string Text, bool Done);
+
+// Controllers/TodosController.cs
+using Microsoft.AspNetCore.Mvc;
+
+[ApiController]
+[Route("todos")]
+public class TodosController : ControllerBase
+{
+    // Fake "database"
+    private static readonly List<TodoItem> todos = new();
+    private static int nextId = 1;
+
+    // List todos
+    [HttpGet]
+    public IActionResult GetAll()
+    {
+        var tenant = (string)HttpContext.Items["Tenant"]!;
+        return Ok(todos.Where(t => t.TenantId == tenant).ToList());
+    }
+
+    // Get one todo
+    [HttpGet("{id}")]
+    public IActionResult GetById(int id)
+    {
+        var tenant = (string)HttpContext.Items["Tenant"]!;
+        var todo = todos.FirstOrDefault(t => t.TenantId == tenant && t.Id == id);
+        return todo is { } ? Ok(todo) : NotFound();
+    }
+
+    // Create todo
+    [HttpPost]
+    public IActionResult Create(CreateTodoRequest req)
+    {
+        var tenant = (string)HttpContext.Items["Tenant"]!;
+        var todo = new TodoItem(nextId++, tenant, req.Text, false);
+        todos.Add(todo);
+        return Created($"/todos/{todo.Id}", todo);
+    }
+
+    // Update todo
+    [HttpPut("{id}")]
+    public IActionResult Update(int id, UpdateTodoRequest req)
+    {
+        var tenant = (string)HttpContext.Items["Tenant"]!;
+        var todo = todos.FirstOrDefault(t => t.TenantId == tenant && t.Id == id);
+        if (todo is null) return NotFound();
+
+        var updated = todo with { Text = req.Text, Done = req.Done };
+        todos.Remove(todo);
+        todos.Add(updated);
+        return Ok(updated);
+    }
+
+    // Delete todo
+    [HttpDelete("{id}")]
+    public IActionResult Delete(int id)
+    {
+        var tenant = (string)HttpContext.Items["Tenant"]!;
+        var todo = todos.FirstOrDefault(t => t.TenantId == tenant && t.Id == id);
+        if (todo is null) return NotFound();
+
+        todos.Remove(todo);
+        return NoContent();
+    }
+}
 ```
 
 ### Step 3: Test It
@@ -1138,8 +1257,9 @@ Let me catalog the mistakes you're most likely to make at this stage. Read this 
 
 ```csharp
 // BUG: Get by ID doesn't filter by tenant
-app.MapGet("/todos/{id}", (int id) =>
-    todos.FirstOrDefault(t => t.Id == id));
+[HttpGet("{id}")]
+public IActionResult GetById(int id) =>
+    Ok(todos.FirstOrDefault(t => t.Id == id));
 ```
 
 **Symptom:** Any tenant can access any other tenant's data by ID.
@@ -1149,12 +1269,13 @@ app.MapGet("/todos/{id}", (int id) =>
 
 ```csharp
 // BUG: Create doesn't set TenantId
-app.MapPost("/todos", (CreateTodoRequest req) =>
+[HttpPost]
+public IActionResult Create(CreateTodoRequest req)
 {
     var todo = new TodoItem(nextId++, "", req.Text, false);  // Empty tenant!
     todos.Add(todo);
-    return todo;
-});
+    return Ok(todo);
+}
 ```
 
 **Symptom:** New items have no tenant; they're invisible to all queries.
@@ -1164,12 +1285,13 @@ app.MapPost("/todos", (CreateTodoRequest req) =>
 
 ```csharp
 // BUG: Trusting client-supplied tenant ID in the body
-app.MapPost("/todos", (CreateTodoRequest req) =>
+[HttpPost]
+public IActionResult Create(CreateTodoRequest req)
 {
     var todo = new TodoItem(nextId++, req.TenantId, req.Text, false);  // From request body!
     todos.Add(todo);
-    return todo;
-});
+    return Ok(todo);
+}
 ```
 
 **Symptom:** A malicious client can create items in another tenant's data.
@@ -1189,12 +1311,11 @@ var todo = todos.FirstOrDefault(t => t.TenantId == tenant);
 
 ```csharp
 // BUG: Static variable is shared across all requests!
-static string? CurrentTenant;
+public static string? CurrentTenant;
 
-app.MapGet("/todos", () =>
-{
-    return todos.Where(t => t.TenantId == CurrentTenant).ToList();
-});
+[HttpGet]
+public IActionResult GetAll() =>
+    Ok(todos.Where(t => t.TenantId == CurrentTenant).ToList());
 ```
 
 **Symptom:** Race conditions; requests for tenant A sometimes return tenant B's data.
@@ -1219,11 +1340,12 @@ app.Use(async (ctx, next) =>
 
 ```csharp
 // BUG: No null check; throws NullReferenceException
-app.MapGet("/todos", (HttpContext ctx) =>
+[HttpGet]
+public IActionResult GetAll()
 {
-    var tenant = (string)ctx.Items["Tenant"]!;  // !  assumes it's set
-    return todos.Where(t => t.TenantId == tenant).ToList();
-});
+    var tenant = (string)HttpContext.Items["Tenant"]!;  // !  assumes it's set
+    return Ok(todos.Where(t => t.TenantId == tenant).ToList());
+}
 ```
 
 **Symptom:** 500 errors when a request comes in without a tenant (e.g., a health check).
@@ -1360,11 +1482,23 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
 
+builder.Services.AddControllers();  // Register controller services
+
 var app = builder.Build();
 
-app.MapGet("/", () => "Hello, SaaS!");
+app.MapControllers();  // Route incoming requests to controllers
 
 app.Run();
+
+// Controllers/HomeController.cs
+using Microsoft.AspNetCore.Mvc;
+
+[ApiController]
+public class HomeController : ControllerBase
+{
+    [HttpGet("/")]
+    public string Hello() => "Hello, SaaS!";
+}
 ```
 
 Run migrations:
@@ -1554,17 +1688,43 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddScoped<ITenantStore, EfTenantStore>();
 builder.Services.AddScoped<ITenantContextAccessor, TenantContextAccessor>();
 
+builder.Services.AddControllers();  // Register controller services
+
 var app = builder.Build();
 app.UseMiddleware<TenantResolutionMiddleware>();
 
-app.MapGet("/todos", async (AppDbContext db, ITenantContextAccessor ta) =>
+app.MapControllers();  // Route incoming requests to controllers
+
+// Controllers/TodosController.cs
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SaaSDotNet.Data;
+using SaaSDotNet.Tenancy;
+
+[ApiController]
+[Route("todos")]
+public class TodosController : ControllerBase
 {
-    if (ta.Current is null) return Results.BadRequest("No tenant");
-    var todos = await db.Todos
-        .Where(t => t.TenantId == ta.Current.TenantId)
-        .ToListAsync();
-    return Results.Ok(todos);
-});
+    private readonly AppDbContext _db;
+    private readonly ITenantContextAccessor _ta;
+
+    // Controller APIs use constructor injection instead of
+    // per-endpoint lambda parameters
+    public TodosController(AppDbContext db, ITenantContextAccessor ta)
+    {
+        _db = db; _ta = ta;
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> GetAll()
+    {
+        if (_ta.Current is null) return BadRequest("No tenant");
+        var todos = await _db.Todos
+            .Where(t => t.TenantId == _ta.Current.TenantId)
+            .ToListAsync();
+        return Ok(todos);
+    }
+}
 ```
 
 Test:
@@ -1666,21 +1826,24 @@ This tells EF Core: "every time someone queries `Todos`, automatically add `WHER
 ### Step 3: Simplify the Endpoints
 
 ```csharp
-app.MapGet("/todos", async (AppDbContext db) =>
+// Controllers/TodosController.cs — the endpoints shrink to this:
+[HttpGet]
+public async Task<IActionResult> GetAll()
 {
     // Filter applied automatically!
-    var todos = await db.Todos.ToListAsync();
-    return Results.Ok(todos);
-});
+    var todos = await _db.Todos.ToListAsync();
+    return Ok(todos);
+}
 
-app.MapPost("/todos", async (AppDbContext db, CreateTodoRequest req) =>
+[HttpPost]
+public async Task<IActionResult> Create(CreateTodoRequest req)
 {
     var todo = new TodoItem { Text = req.Text, Done = false };
     // TenantId is set automatically by SaveChangesAsync
-    db.Todos.Add(todo);
-    await db.SaveChangesAsync();
-    return Results.Created($"/todos/{todo.Id}", todo);
-});
+    _db.Todos.Add(todo);
+    await _db.SaveChangesAsync();
+    return Created($"/todos/{todo.Id}", todo);
+}
 ```
 
 Notice we never wrote `WHERE TenantId = ...`. The filter is automatic. This is the production-grade pattern.
@@ -1837,45 +2000,64 @@ builder.Services.AddAuthorization();
 ### Step 5: Add Login and Signup
 
 ```csharp
-// Auth/AuthEndpoints.cs
-app.MapPost("/login", async (LoginRequest req, AppDbContext db,
-    ITenantStore tenants, JwtService jwt) =>
+// Controllers/AuthController.cs
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SaaSDotNet.Data;
+using SaaSDotNet.Tenancy;
+using SaaSDotNet.Auth;
+
+[ApiController]
+public class AuthController : ControllerBase
 {
-    var user = await db.Users.IgnoreQueryFilters()
-        .FirstOrDefaultAsync(u => u.Email == req.Email);
-    if (user is null || !VerifyPassword(req.Password, user.PasswordHash))
-        return Results.Unauthorized();
+    private readonly AppDbContext _db;
+    private readonly ITenantStore _tenants;
+    private readonly JwtService _jwt;
 
-    var tenantInfo = await tenants.GetByIdAsync(user.TenantId);
-    if (tenantInfo is null) return Results.Unauthorized();
-
-    var permissions = RolePermissions.Map.GetValueOrDefault(user.Role, Array.Empty<string>());
-    var token = jwt.Issue(user, tenantInfo, permissions);
-    return Results.Ok(new { token });
-});
-
-app.MapPost("/signup", async (SignupRequest req, AppDbContext db,
-    ITenantStore tenants, JwtService jwt) =>
-{
-    var existing = await db.Users.IgnoreQueryFilters()
-        .AnyAsync(u => u.Email == req.Email && u.TenantId == req.TenantId);
-    if (existing) return Results.Conflict("Email already registered");
-
-    var user = new User
+    public AuthController(AppDbContext db, ITenantStore tenants, JwtService jwt)
     {
-        Id = Guid.NewGuid().ToString(),
-        Email = req.Email,
-        PasswordHash = HashPassword(req.Password),
-        TenantId = req.TenantId,
-        Role = "owner"
-    };
-    db.Users.Add(user);
-    await db.SaveChangesAsync();
+        _db = db; _tenants = tenants; _jwt = jwt;
+    }
 
-    var tenantInfo = await tenants.GetByIdAsync(user.TenantId);
-    var token = jwt.Issue(user, tenantInfo!, RolePermissions.Map["owner"]);
-    return Results.Ok(new { token });
-});
+    [HttpPost("/login")]
+    public async Task<IActionResult> Login(LoginRequest req)
+    {
+        var user = await _db.Users.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(u => u.Email == req.Email);
+        if (user is null || !VerifyPassword(req.Password, user.PasswordHash))
+            return Unauthorized();
+
+        var tenantInfo = await _tenants.GetByIdAsync(user.TenantId);
+        if (tenantInfo is null) return Unauthorized();
+
+        var permissions = RolePermissions.Map.GetValueOrDefault(user.Role, Array.Empty<string>());
+        var token = _jwt.Issue(user, tenantInfo, permissions);
+        return Ok(new { token });
+    }
+
+    [HttpPost("/signup")]
+    public async Task<IActionResult> Signup(SignupRequest req)
+    {
+        var existing = await _db.Users.IgnoreQueryFilters()
+            .AnyAsync(u => u.Email == req.Email && u.TenantId == req.TenantId);
+        if (existing) return Conflict("Email already registered");
+
+        var user = new User
+        {
+            Id = Guid.NewGuid().ToString(),
+            Email = req.Email,
+            PasswordHash = HashPassword(req.Password),
+            TenantId = req.TenantId,
+            Role = "owner"
+        };
+        _db.Users.Add(user);
+        await _db.SaveChangesAsync();
+
+        var tenantInfo = await _tenants.GetByIdAsync(user.TenantId);
+        var token = _jwt.Issue(user, tenantInfo!, RolePermissions.Map["owner"]);
+        return Ok(new { token });
+    }
+}
 ```
 
 ### Step 6: Test the Full Flow
@@ -1959,14 +2141,18 @@ builder.Services.AddAuthorization(options =>
 ### Protect Endpoints by Permission
 
 ```csharp
-app.MapDelete("/todos/{id}", async (AppDbContext db, int id) =>
+// In TodosController — the [Authorize] attribute replaces
+// .RequireAuthorization(...)  (requires using Microsoft.AspNetCore.Authorization;)
+[HttpDelete("{id}")]
+[Authorize(Policy = Permissions.TodosDelete)]
+public async Task<IActionResult> Delete(int id)
 {
-    var todo = await db.Todos.FindAsync(id);
-    if (todo is null) return Results.NotFound();
-    db.Todos.Remove(todo);
-    await db.SaveChangesAsync();
-    return Results.NoContent();
-}).RequireAuthorization(Permissions.TodosDelete);
+    var todo = await _db.Todos.FindAsync(id);
+    if (todo is null) return NotFound();
+    _db.Todos.Remove(todo);
+    await _db.SaveChangesAsync();
+    return NoContent();
+}
 ```
 
 ## 2.8 Testing Cross-Tenant Isolation
@@ -2192,18 +2378,20 @@ public sealed class Result
 ### Usage in Endpoints
 
 ```csharp
-app.MapPost("/todos", async (AppDbContext db, CreateTodoRequest req,
-    LimitEnforcer limits, CancellationToken ct) =>
+// Controllers/TodosController.cs — constructor gains a LimitEnforcer
+[HttpPost]
+[Authorize(Policy = Permissions.TodosWrite)]
+public async Task<IActionResult> Create(CreateTodoRequest req, CancellationToken ct)
 {
-    var check = await limits.CheckTodoLimitAsync(ct);
+    var check = await _limits.CheckTodoLimitAsync(ct);
     if (!check.Success)
-        return Results.Problem(check.Error, statusCode: 402);  // Payment Required
+        return Problem(check.Error, statusCode: 402);  // Payment Required
 
     var todo = new TodoItem { Text = req.Text, Done = false };
-    db.Todos.Add(todo);
-    await db.SaveChangesAsync(ct);
-    return Results.Created($"/todos/{todo.Id}", todo);
-}).RequireAuthorization(Permissions.TodosWrite);
+    _db.Todos.Add(todo);
+    await _db.SaveChangesAsync(ct);
+    return Created($"/todos/{todo.Id}", todo);
+}
 ```
 
 The HTTP status code **402 Payment Required** is semantically correct here: the user can do the operation if they upgrade. Not all clients handle 402 well, so 403 (Forbidden) with a clear error message is also acceptable.
@@ -2346,33 +2534,53 @@ public class Tenant
 ### Step 5: Add Billing Endpoints
 
 ```csharp
-app.MapPost("/billing/checkout", async (
-    HttpContext ctx,
-    AppDbContext db,
-    ITenantContextAccessor ta,
-    StripeBillingService stripe,
-    CheckoutRequest req) =>
-{
-    var tenantId = ta.Current!.TenantId;
-    var tenant = await db.Tenants.IgnoreQueryFilters()
-        .FirstOrDefaultAsync(t => t.Id == tenantId);
-    if (tenant is null) return Results.NotFound();
+// Controllers/BillingController.cs
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SaaSDotNet.Billing;
+using SaaSDotNet.Data;
+using SaaSDotNet.Tenancy;
 
-    // Create Stripe customer if not exists
-    if (tenant.StripeCustomerId is null)
+[ApiController]
+[Route("billing")]
+public class BillingController : ControllerBase
+{
+    private readonly AppDbContext _db;
+    private readonly ITenantContextAccessor _ta;
+    private readonly StripeBillingService _stripe;
+
+    public BillingController(AppDbContext db, ITenantContextAccessor ta,
+        StripeBillingService stripe)
     {
-        var user = await db.Users.IgnoreQueryFilters()
-            .FirstOrDefaultAsync(u => u.TenantId == tenantId);
-        var customerId = await stripe.CreateCustomerAsync(
-            tenant.Name, user?.Email ?? "", tenant.Id);
-        tenant.StripeCustomerId = customerId;
-        await db.SaveChangesAsync();
+        _db = db; _ta = ta; _stripe = stripe;
     }
 
-    var url = await stripe.CreateCheckoutSessionAsync(
-        tenant.StripeCustomerId!, req.PlanId, tenant.Id);
-    return Results.Ok(new { url });
-}).RequireAuthorization(Permissions.BillingManage);
+    [HttpPost("checkout")]
+    [Authorize(Policy = Permissions.BillingManage)]
+    public async Task<IActionResult> Checkout(CheckoutRequest req)
+    {
+        var tenantId = _ta.Current!.TenantId;
+        var tenant = await _db.Tenants.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(t => t.Id == tenantId);
+        if (tenant is null) return NotFound();
+
+        // Create Stripe customer if not exists
+        if (tenant.StripeCustomerId is null)
+        {
+            var user = await _db.Users.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(u => u.TenantId == tenantId);
+            var customerId = await _stripe.CreateCustomerAsync(
+                tenant.Name, user?.Email ?? "", tenant.Id);
+            tenant.StripeCustomerId = customerId;
+            await _db.SaveChangesAsync();
+        }
+
+        var url = await _stripe.CreateCheckoutSessionAsync(
+            tenant.StripeCustomerId!, req.PlanId, tenant.Id);
+        return Ok(new { url });
+    }
+}
 
 public record CheckoutRequest(string PlanId);
 ```
@@ -2382,86 +2590,104 @@ public record CheckoutRequest(string PlanId);
 Stripe sends webhooks for subscription events. Add an endpoint:
 
 ```csharp
-app.MapPost("/webhooks/stripe", async (
-    HttpContext ctx,
-    AppDbContext db,
-    StripeOptions opts,
-    ILogger<Program> log) =>
+// Controllers/StripeWebhooksController.cs
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
+using Stripe;
+using SaaSDotNet.Billing;
+
+[ApiController]
+[Route("webhooks/stripe")]
+public class StripeWebhooksController : ControllerBase
 {
-    var json = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
-    var signature = ctx.Request.Headers["Stripe-Signature"].ToString();
+    private readonly AppDbContext _db;
+    private readonly StripeOptions _opts;
+    private readonly ILogger<StripeWebhooksController> _log;
 
-    Event stripeEvent;
-    try
+    public StripeWebhooksController(AppDbContext db,
+        IOptions<StripeOptions> opts, ILogger<StripeWebhooksController> log)
     {
-        stripeEvent = EventUtility.ConstructEvent(json, signature, opts.WebhookSecret);
-    }
-    catch (StripeException ex)
-    {
-        log.LogWarning(ex, "Invalid Stripe webhook signature");
-        return Results.BadRequest();
-    }
-
-    log.LogInformation("Stripe webhook: {Type}", stripeEvent.Type);
-
-    switch (stripeEvent.Type)
-    {
-        case "checkout.session.completed":
-            await HandleCheckoutCompletedAsync((Session)stripeEvent.Data.Object, db);
-            break;
-        case "invoice.paid":
-            await HandleInvoicePaidAsync((Invoice)stripeEvent.Data.Object, db);
-            break;
-        case "invoice.payment_failed":
-            await HandlePaymentFailedAsync((Invoice)stripeEvent.Data.Object, db);
-            break;
-        case "customer.subscription.deleted":
-            await HandleSubscriptionDeletedAsync((Subscription)stripeEvent.Data.Object, db);
-            break;
-        case "customer.subscription.updated":
-            await HandleSubscriptionUpdatedAsync((Subscription)stripeEvent.Data.Object, db);
-            break;
+        _db = db; _opts = opts.Value; _log = log;
     }
 
-    await db.SaveChangesAsync();
-    return Results.Ok();
-});
+    [HttpPost]
+    public async Task<IActionResult> Handle()
+    {
+        var json = await new StreamReader(Request.Body).ReadToEndAsync();
+        var signature = Request.Headers["Stripe-Signature"].ToString();
 
-static async Task HandleCheckoutCompletedAsync(Session session, AppDbContext db)
-{
-    var tenantId = session.Metadata?["tenant_id"];
-    var plan = session.Metadata?["plan"];
-    if (tenantId is null) return;
+        Event stripeEvent;
+        try
+        {
+            stripeEvent = EventUtility.ConstructEvent(json, signature, _opts.WebhookSecret);
+        }
+        catch (StripeException ex)
+        {
+            _log.LogWarning(ex, "Invalid Stripe webhook signature");
+            return BadRequest();
+        }
 
-    var tenant = await db.Tenants.IgnoreQueryFilters()
-        .FirstOrDefaultAsync(t => t.Id == tenantId);
-    if (tenant is null) return;
+        _log.LogInformation("Stripe webhook: {Type}", stripeEvent.Type);
 
-    tenant.Plan = plan!;
-    tenant.StripeSubscriptionId = session.SubscriptionId;
-    tenant.SubscriptionStatus = "active";
-    tenant.CurrentPeriodEnd = DateTime.UtcNow.AddDays(30);
-}
+        switch (stripeEvent.Type)
+        {
+            case "checkout.session.completed":
+                await HandleCheckoutCompletedAsync((Session)stripeEvent.Data.Object, _db);
+                break;
+            case "invoice.paid":
+                await HandleInvoicePaidAsync((Invoice)stripeEvent.Data.Object, _db);
+                break;
+            case "invoice.payment_failed":
+                await HandlePaymentFailedAsync((Invoice)stripeEvent.Data.Object, _db);
+                break;
+            case "customer.subscription.deleted":
+                await HandleSubscriptionDeletedAsync((Subscription)stripeEvent.Data.Object, _db);
+                break;
+            case "customer.subscription.updated":
+                await HandleSubscriptionUpdatedAsync((Subscription)stripeEvent.Data.Object, _db);
+                break;
+        }
 
-static async Task HandlePaymentFailedAsync(Invoice invoice, AppDbContext db)
-{
-    var tenant = await db.Tenants.IgnoreQueryFilters()
-        .FirstOrDefaultAsync(t => t.StripeCustomerId == invoice.CustomerId);
-    if (tenant is null) return;
+        await _db.SaveChangesAsync();
+        return Ok();
+    }
 
-    tenant.SubscriptionStatus = "past_due";
-    // Send dunning email, etc.
-}
+    private static async Task HandleCheckoutCompletedAsync(Session session, AppDbContext db)
+    {
+        var tenantId = session.Metadata?["tenant_id"];
+        var plan = session.Metadata?["plan"];
+        if (tenantId is null) return;
 
-static async Task HandleSubscriptionDeletedAsync(Subscription sub, AppDbContext db)
-{
-    var tenant = await db.Tenants.IgnoreQueryFilters()
-        .FirstOrDefaultAsync(t => t.StripeCustomerId == sub.CustomerId);
-    if (tenant is null) return;
+        var tenant = await db.Tenants.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(t => t.Id == tenantId);
+        if (tenant is null) return;
 
-    tenant.Plan = "free";
-    tenant.SubscriptionStatus = "canceled";
-    tenant.StripeSubscriptionId = null;
+        tenant.Plan = plan!;
+        tenant.StripeSubscriptionId = session.SubscriptionId;
+        tenant.SubscriptionStatus = "active";
+        tenant.CurrentPeriodEnd = DateTime.UtcNow.AddDays(30);
+    }
+
+    private static async Task HandlePaymentFailedAsync(Invoice invoice, AppDbContext db)
+    {
+        var tenant = await db.Tenants.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(t => t.StripeCustomerId == invoice.CustomerId);
+        if (tenant is null) return;
+
+        tenant.SubscriptionStatus = "past_due";
+        // Send dunning email, etc.
+    }
+
+    private static async Task HandleSubscriptionDeletedAsync(Subscription sub, AppDbContext db)
+    {
+        var tenant = await db.Tenants.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(t => t.StripeCustomerId == sub.CustomerId);
+        if (tenant is null) return;
+
+        tenant.Plan = "free";
+        tenant.SubscriptionStatus = "canceled";
+        tenant.StripeSubscriptionId = null;
+    }
 }
 ```
 
@@ -2567,25 +2793,44 @@ builder.Services.AddFeatureManagement()
 In an endpoint:
 
 ```csharp
-app.MapGet("/features", async (IFeatureManager features, ITenantContextAccessor ta) =>
+// Controllers/FeaturesController.cs
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.FeatureManagement;
+using SaaSDotNet.Tenancy;
+
+[ApiController]
+public class FeaturesController : ControllerBase
 {
-    var result = new Dictionary<string, bool>
+    private readonly IFeatureManager _features;
+    private readonly ITenantContextAccessor _ta;
+
+    public FeaturesController(IFeatureManager features, ITenantContextAccessor ta)
     {
-        ["advanced_search"] = await features.IsEnabledAsync("AdvancedSearch"),
-        ["audit_logs"] = await features.IsEnabledAsync("AuditLogs"),
-        ["new_dashboard"] = await features.IsEnabledAsync("NewDashboard")
-    };
-    return Results.Ok(result);
-});
+        _features = features; _ta = ta;
+    }
 
-app.MapGet("/search/advanced", async (IFeatureManager features) =>
-{
-    if (!await features.IsEnabledAsync("AdvancedSearch"))
-        return Results.Forbid();
+    [HttpGet("/features")]
+    public async Task<IActionResult> GetFeatures()
+    {
+        var result = new Dictionary<string, bool>
+        {
+            ["advanced_search"] = await _features.IsEnabledAsync("AdvancedSearch"),
+            ["audit_logs"] = await _features.IsEnabledAsync("AuditLogs"),
+            ["new_dashboard"] = await _features.IsEnabledAsync("NewDashboard")
+        };
+        return Ok(result);
+    }
 
-    // ... advanced search logic
-    return Results.Ok();
-});
+    [HttpGet("/search/advanced")]
+    public async Task<IActionResult> AdvancedSearch()
+    {
+        if (!await _features.IsEnabledAsync("AdvancedSearch"))
+            return Forbid();
+
+        // ... advanced search logic
+        return Ok();
+    }
+}
 ```
 
 ### Per-Tenant Overrides
@@ -2697,17 +2942,19 @@ public sealed class TenantCache : ITenantCache
 ### Step 4: Use It
 
 ```csharp
-app.MapGet("/todos/stats", async (AppDbContext db, ITenantCache cache) =>
+// In TodosController — constructor also injects ITenantCache
+[HttpGet("stats")]  // GET /todos/stats
+public async Task<IActionResult> Stats()
 {
-    var stats = await cache.GetOrCreateAsync("todo_stats", async () =>
+    var stats = await _cache.GetOrCreateAsync("todo_stats", async () =>
     {
-        var total = await db.Todos.CountAsync();
-        var done = await db.Todos.CountAsync(t => t.Done);
+        var total = await _db.Todos.CountAsync();
+        var done = await _db.Todos.CountAsync(t => t.Done);
         return new { total, done, remaining = total - done };
     }, TimeSpan.FromMinutes(1));
 
-    return Results.Ok(stats);
-});
+    return Ok(stats);
+}
 ```
 
 The cache key is automatically prefixed with `t:acme:todo_stats`, ensuring tenant isolation.
@@ -2717,14 +2964,16 @@ The cache key is automatically prefixed with `t:acme:todo_stats`, ensuring tenan
 When data changes, invalidate the cache:
 
 ```csharp
-app.MapPost("/todos", async (AppDbContext db, ITenantCache cache, CreateTodoRequest req) =>
+// In TodosController
+[HttpPost]
+public async Task<IActionResult> Create(CreateTodoRequest req)
 {
     var todo = new TodoItem { Text = req.Text, Done = false };
-    db.Todos.Add(todo);
-    await db.SaveChangesAsync();
-    await cache.RemoveAsync("todo_stats");  // Invalidate
-    return Results.Created($"/todos/{todo.Id}", todo);
-});
+    _db.Todos.Add(todo);
+    await _db.SaveChangesAsync();
+    await _cache.RemoveAsync("todo_stats");  // Invalidate
+    return Created($"/todos/{todo.Id}", todo);
+}
 ```
 
 ## 3.5 Background Jobs with Hangfire
@@ -2824,20 +3073,20 @@ public sealed class SendTodoSummaryEmailJob
 ### Step 5: Enqueue Jobs
 
 ```csharp
-// In an endpoint
-app.MapPost("/todos/{id}/remind", async (
-    int id, AppDbContext db, ITenantContextAccessor ta,
-    IBackgroundJobClient jobs, ICurrentUserService users) =>
+// In TodosController — constructor also injects IBackgroundJobClient
+// and ICurrentUserService
+[HttpPost("{id}/remind")]  // POST /todos/{id}/remind
+public async Task<IActionResult> Remind(int id)
 {
-    var todo = await db.Todos.FindAsync(id);
-    if (todo is null) return Results.NotFound();
+    var todo = await _db.Todos.FindAsync(id);
+    if (todo is null) return NotFound();
 
-    var tenantId = Guid.Parse(ta.Current!.TenantId);
-    jobs.Enqueue<SendTodoSummaryEmailJob>(j =>
-        j.RunAsync(tenantId, users.Email!));
+    var tenantId = Guid.Parse(_ta.Current!.TenantId);
+    _jobs.Enqueue<SendTodoSummaryEmailJob>(j =>
+        j.RunAsync(tenantId, _users.Email!));
 
-    return Results.Ok();
-});
+    return Ok();
+}
 ```
 
 ### Step 6: Scheduled Jobs
@@ -2914,13 +3163,17 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 app.UseRateLimiter();
+app.MapControllers();  // Route incoming requests to controllers
 ```
 
 ### Apply to Endpoints
 
 ```csharp
-app.MapGet("/todos", ...)
-   .RequireRateLimiting("tenant");
+// In TodosController — the [EnableRateLimiting] attribute replaces
+// .RequireRateLimiting("tenant")  (requires using Microsoft.AspNetCore.RateLimiting;)
+[EnableRateLimiting("tenant")]
+[HttpGet]
+public IActionResult GetAll() { /* endpoint logic unchanged */ }
 ```
 
 ### Distributed Rate Limiting
@@ -3243,13 +3496,31 @@ public sealed class TenantStorageService
 ### Step 3: Upload Endpoint
 
 ```csharp
-app.MapPost("/files", async (IFormFile file, TenantStorageService storage) =>
+// Controllers/FilesController.cs
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using SaaSDotNet.Storage;
+
+[ApiController]
+[Route("files")]
+public class FilesController : ControllerBase
 {
-    using var stream = file.OpenReadStream();
-    var url = await storage.UploadAsync(file.FileName, stream);
-    return Results.Ok(new { url });
-}).RequireAuthorization().DisableAntiforgery();
+    private readonly TenantStorageService _storage;
+
+    public FilesController(TenantStorageService storage) => _storage = storage;
+
+    [HttpPost]
+    [Authorize]  // Replaces .RequireAuthorization()
+    public async Task<IActionResult> Upload(IFormFile file)
+    {
+        using var stream = file.OpenReadStream();
+        var url = await _storage.UploadAsync(file.FileName, stream);
+        return Ok(new { url });
+    }
+}
 ```
+
+> **Controller note:** Minimal APIs enforce antiforgery on `IFormFile` endpoints by default (hence the original `.DisableAntiforgery()` call). `[ApiController]` controller actions do **not** enforce antiforgery tokens automatically, so no `.DisableAntiforgery()` equivalent is needed here.
 
 ## 3.10 Stage 3 Summary
 
@@ -3438,12 +3709,15 @@ builder.Services.AddScoped<IDbContextFactory<AppDbContext>, TenantDbContextFacto
 ### Step 5: Use It in Endpoints
 
 ```csharp
-app.MapGet("/todos", async (IDbContextFactory<AppDbContext> factory) =>
+// Controllers/TodosController.cs — constructor injects
+// IDbContextFactory<AppDbContext> instead of AppDbContext
+[HttpGet]
+public async Task<IActionResult> GetAll()
 {
-    await using var db = factory.CreateDbContext();
+    await using var db = _factory.CreateDbContext();
     var todos = await db.Todos.ToListAsync();
-    return Results.Ok(todos);
-});
+    return Ok(todos);
+}
 ```
 
 ### Step 6: Migrations Across All Tenant Databases
@@ -3684,51 +3958,72 @@ public class Tenant
 ### Step 2: SAML Authentication Endpoint
 
 ```csharp
-app.MapGet("/sso/{tenantId}/login", async (string tenantId, ITenantStore tenants) =>
+// Controllers/SsoController.cs
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SaaSDotNet.Auth;
+using SaaSDotNet.Data;
+using SaaSDotNet.Tenancy;
+
+[ApiController]
+[Route("sso/{tenantId}")]
+public class SsoController : ControllerBase
 {
-    var tenant = await tenants.GetByIdAsync(tenantId);
-    if (tenant?.Sso is null) return Results.NotFound("SSO not configured");
+    private readonly ITenantStore _tenants;
+    private readonly JwtService _jwt;
+    private readonly AppDbContext _db;
 
-    // Redirect to the tenant's IdP
-    var redirectUrl = $"https://{tenant.Sso.IdpMetadataUrl}?tenant={tenantId}";
-    return Results.Redirect(redirectUrl);
-});
-
-app.MapPost("/sso/{tenantId}/acs", async (
-    string tenantId, HttpContext ctx,
-    ITenantStore tenants, JwtService jwt, AppDbContext db) =>
-{
-    var tenant = await tenants.GetByIdAsync(tenantId);
-    if (tenant?.Sso is null) return Results.NotFound();
-
-    // Parse SAML response, verify signature
-    var samlResponse = await ParseSamlResponseAsync(ctx.Request.Body, tenant.Sso);
-    if (!samlResponse.IsValid) return Results.Unauthorized();
-
-    var email = samlResponse.GetClaim("email");
-    var externalId = samlResponse.GetClaim("subject");
-
-    // Find or create user
-    var user = await db.Users.IgnoreQueryFilters()
-        .FirstOrDefaultAsync(u => u.TenantId == tenantId && u.ExternalId == externalId);
-    if (user is null)
+    public SsoController(ITenantStore tenants, JwtService jwt, AppDbContext db)
     {
-        user = new User
-        {
-            Id = Guid.NewGuid().ToString(),
-            Email = email,
-            TenantId = tenantId,
-            ExternalId = externalId,
-            Role = "member"
-        };
-        db.Users.Add(user);
-        await db.SaveChangesAsync();
+        _tenants = tenants; _jwt = jwt; _db = db;
     }
 
-    // Issue JWT
-    var token = jwt.Issue(user, tenant, RolePermissions.Map[user.Role]);
-    return Results.Redirect($"/sso/callback?token={token}");
-});
+    [HttpGet("login")]
+    public async Task<IActionResult> Login(string tenantId)
+    {
+        var tenant = await _tenants.GetByIdAsync(tenantId);
+        if (tenant?.Sso is null) return NotFound("SSO not configured");
+
+        // Redirect to the tenant's IdP
+        var redirectUrl = $"https://{tenant.Sso.IdpMetadataUrl}?tenant={tenantId}";
+        return Redirect(redirectUrl);
+    }
+
+    [HttpPost("acs")]
+    public async Task<IActionResult> Acs(string tenantId)
+    {
+        var tenant = await _tenants.GetByIdAsync(tenantId);
+        if (tenant?.Sso is null) return NotFound();
+
+        // Parse SAML response, verify signature
+        var samlResponse = await ParseSamlResponseAsync(Request.Body, tenant.Sso);
+        if (!samlResponse.IsValid) return Unauthorized();
+
+        var email = samlResponse.GetClaim("email");
+        var externalId = samlResponse.GetClaim("subject");
+
+        // Find or create user
+        var user = await _db.Users.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(u => u.TenantId == tenantId && u.ExternalId == externalId);
+        if (user is null)
+        {
+            user = new User
+            {
+                Id = Guid.NewGuid().ToString(),
+                Email = email,
+                TenantId = tenantId,
+                ExternalId = externalId,
+                Role = "member"
+            };
+            _db.Users.Add(user);
+            await _db.SaveChangesAsync();
+        }
+
+        // Issue JWT
+        var token = _jwt.Issue(user, tenant, RolePermissions.Map[user.Role]);
+        return Redirect($"/sso/callback?token={token}");
+    }
+}
 ```
 
 ### OIDC SSO
@@ -3945,54 +4240,73 @@ public class Tenant
 ### Step 2: Domain Verification
 
 ```csharp
-app.MapPost("/settings/domain", async (
-    DomainRequest req, AppDbContext db,
-    ITenantContextAccessor ta) =>
+// Controllers/SettingsController.cs
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SaaSDotNet.Data;
+using SaaSDotNet.Tenancy;
+
+[ApiController]
+[Route("settings")]
+public class SettingsController : ControllerBase
 {
-    var tenant = await db.Tenants.IgnoreQueryFilters()
-        .FirstOrDefaultAsync(t => t.Id == ta.Current!.TenantId);
-    if (tenant is null) return Results.NotFound();
+    private readonly AppDbContext _db;
+    private readonly ITenantContextAccessor _ta;
+    private readonly IDnsService _dns;
 
-    // Check no other tenant owns this domain
-    var existing = await db.Tenants.IgnoreQueryFilters()
-        .AnyAsync(t => t.CustomDomain == req.Domain && t.Id != tenant.Id);
-    if (existing) return Results.Conflict("Domain already in use");
-
-    tenant.CustomDomain = req.Domain;
-    tenant.CustomDomainVerificationToken = Guid.NewGuid().ToString("N");
-    tenant.CustomDomainVerifiedAt = null;
-    await db.SaveChangesAsync();
-
-    return Results.Ok(new
+    public SettingsController(AppDbContext db, ITenantContextAccessor ta, IDnsService dns)
     {
-        instructions = new
-        {
-            txtRecordName = $"_saas-verify.{req.Domain}",
-            txtRecordValue = tenant.CustomDomainVerificationToken,
-            cnameName = req.Domain,
-            cnameValue = $"{tenant.Id}.yourapp.com"
-        }
-    });
-});
-
-app.MapPost("/settings/domain/verify", async (
-    AppDbContext db, ITenantContextAccessor ta, IDnsService dns) =>
-{
-    var tenant = await db.Tenants.IgnoreQueryFilters()
-        .FirstOrDefaultAsync(t => t.Id == ta.Current!.TenantId);
-    if (tenant?.CustomDomain is null || tenant.CustomDomainVerificationToken is null)
-        return Results.BadRequest("No pending domain");
-
-    var txtRecords = await dns.GetTxtRecordsAsync($"_saas-verify.{tenant.CustomDomain}");
-    if (txtRecords.Contains(tenant.CustomDomainVerificationToken))
-    {
-        tenant.CustomDomainVerifiedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
-        return Results.Ok(new { verified = true });
+        _db = db; _ta = ta; _dns = dns;
     }
 
-    return Results.Ok(new { verified = false, message = "TXT record not found yet" });
-});
+    [HttpPost("domain")]
+    public async Task<IActionResult> SetDomain(DomainRequest req)
+    {
+        var tenant = await _db.Tenants.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(t => t.Id == _ta.Current!.TenantId);
+        if (tenant is null) return NotFound();
+
+        // Check no other tenant owns this domain
+        var existing = await _db.Tenants.IgnoreQueryFilters()
+            .AnyAsync(t => t.CustomDomain == req.Domain && t.Id != tenant.Id);
+        if (existing) return Conflict("Domain already in use");
+
+        tenant.CustomDomain = req.Domain;
+        tenant.CustomDomainVerificationToken = Guid.NewGuid().ToString("N");
+        tenant.CustomDomainVerifiedAt = null;
+        await _db.SaveChangesAsync();
+
+        return Ok(new
+        {
+            instructions = new
+            {
+                txtRecordName = $"_saas-verify.{req.Domain}",
+                txtRecordValue = tenant.CustomDomainVerificationToken,
+                cnameName = req.Domain,
+                cnameValue = $"{tenant.Id}.yourapp.com"
+            }
+        });
+    }
+
+    [HttpPost("domain/verify")]
+    public async Task<IActionResult> VerifyDomain()
+    {
+        var tenant = await _db.Tenants.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(t => t.Id == _ta.Current!.TenantId);
+        if (tenant?.CustomDomain is null || tenant.CustomDomainVerificationToken is null)
+            return BadRequest("No pending domain");
+
+        var txtRecords = await _dns.GetTxtRecordsAsync($"_saas-verify.{tenant.CustomDomain}");
+        if (txtRecords.Contains(tenant.CustomDomainVerificationToken))
+        {
+            tenant.CustomDomainVerifiedAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync();
+            return Ok(new { verified = true });
+        }
+
+        return Ok(new { verified = false, message = "TXT record not found yet" });
+    }
+}
 ```
 
 ### Step 3: SSL Certificate Provisioning
@@ -4134,14 +4448,32 @@ public sealed class AnonymizeUserDataJob
 ### Data Export (Right to Portability)
 
 ```csharp
-app.MapPost("/gdpr/export", async (
-    AppDbContext db, ITenantContextAccessor ta,
-    IBackgroundJobClient jobs, ICurrentUserService users) =>
+// Controllers/GdprController.cs
+using Microsoft.AspNetCore.Mvc;
+
+[ApiController]
+[Route("gdpr")]
+public class GdprController : ControllerBase
 {
-    var exportId = Guid.NewGuid().ToString();
-    await jobs.Enqueue<DataExportJob>(j => j.RunAsync(users.Id!, exportId));
-    return Results.Ok(new { exportId, status = "queued" });
-});
+    private readonly AppDbContext _db;
+    private readonly ITenantContextAccessor _ta;
+    private readonly IBackgroundJobClient _jobs;
+    private readonly ICurrentUserService _users;
+
+    public GdprController(AppDbContext db, ITenantContextAccessor ta,
+        IBackgroundJobClient jobs, ICurrentUserService users)
+    {
+        _db = db; _ta = ta; _jobs = jobs; _users = users;
+    }
+
+    [HttpPost("export")]
+    public async Task<IActionResult> Export()
+    {
+        var exportId = Guid.NewGuid().ToString();
+        await _jobs.Enqueue<DataExportJob>(j => j.RunAsync(_users.Id!, exportId));
+        return Ok(new { exportId, status = "queued" });
+    }
+}
 
 public sealed class DataExportJob
 {
@@ -4682,38 +5014,57 @@ For a SaaS business, customer success (CS) is the engineering team's most import
 ### Building the CS Dashboard
 
 ```csharp
-app.MapGet("/admin/tenants/{tenantId}/health", async (
-    string tenantId, AppDbContext db, ITenantMetrics metrics) =>
+// Controllers/AdminController.cs
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+[ApiController]
+[Route("admin/tenants")]
+public class AdminController : ControllerBase
 {
-    var tenant = await db.Tenants.IgnoreQueryFilters()
-        .FirstOrDefaultAsync(t => t.Id == tenantId);
-    if (tenant is null) return Results.NotFound();
+    private readonly AppDbContext _db;
+    private readonly ITenantMetrics _metrics;
 
-    var health = new
+    public AdminController(AppDbContext db, ITenantMetrics metrics)
     {
-        Tenant = new { tenant.Id, tenant.Name, tenant.Plan },
-        Usage = new
-        {
-            ActiveUsersLast30Days = await metrics.GetActiveUsersAsync(tenantId, 30),
-            ApiCallsLast7Days = await metrics.GetApiCallsAsync(tenantId, 7),
-            StorageUsedGb = await metrics.GetStorageUsedAsync(tenantId)
-        },
-        Health = new
-        {
-            HealthScore = await metrics.GetHealthScoreAsync(tenantId),
-            LastActivity = await metrics.GetLastActivityAsync(tenantId),
-            OpenTickets = await metrics.GetOpenTicketsAsync(tenantId)
-        },
-        Billing = new
-        {
-            Mrr = await metrics.GetMrrAsync(tenantId),
-            Plan = tenant.Plan,
-            LastPayment = tenant.CurrentPeriodEnd
-        }
-    };
+        _db = db; _metrics = metrics;
+    }
 
-    return Results.Ok(health);
-}).RequireAuthorization("internal_admin");
+    [HttpGet("{tenantId}/health")]
+    [Authorize(Policy = "internal_admin")]  // Replaces .RequireAuthorization("internal_admin")
+    public async Task<IActionResult> GetTenantHealth(string tenantId)
+    {
+        var tenant = await _db.Tenants.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(t => t.Id == tenantId);
+        if (tenant is null) return NotFound();
+
+        var health = new
+        {
+            Tenant = new { tenant.Id, tenant.Name, tenant.Plan },
+            Usage = new
+            {
+                ActiveUsersLast30Days = await _metrics.GetActiveUsersAsync(tenantId, 30),
+                ApiCallsLast7Days = await _metrics.GetApiCallsAsync(tenantId, 7),
+                StorageUsedGb = await _metrics.GetStorageUsedAsync(tenantId)
+            },
+            Health = new
+            {
+                HealthScore = await _metrics.GetHealthScoreAsync(tenantId),
+                LastActivity = await _metrics.GetLastActivityAsync(tenantId),
+                OpenTickets = await _metrics.GetOpenTicketsAsync(tenantId)
+            },
+            Billing = new
+            {
+                Mrr = await _metrics.GetMrrAsync(tenantId),
+                Plan = tenant.Plan,
+                LastPayment = tenant.CurrentPeriodEnd
+            }
+        };
+
+        return Ok(health);
+    }
+}
 ```
 
 This endpoint powers the CS team's dashboard. Internal-only; never exposed to customers.
@@ -5337,20 +5688,41 @@ Some SaaS is "embedded" — your app runs inside another company's app. Examples
 When embedding, the customer's backend requests a short-lived "embed token" from your API:
 
 ```csharp
-app.MapPost("/embed/token", async (
-    AppDbContext db, ITenantContextAccessor ta,
-    JwtService jwt, ICurrentUserService users) =>
-{
-    // Verify the caller is authorized to embed
-    var tenantId = ta.Current!.TenantId;
-    var user = await db.Users.FindAsync(users.Id);
-    if (user?.Role != "admin" && user?.Role != "owner")
-        return Results.Forbid();
+// Controllers/EmbedController.cs
+using Microsoft.AspNetCore.Mvc;
+using SaaSDotNet.Auth;
+using SaaSDotNet.Data;
+using SaaSDotNet.Tenancy;
 
-    // Issue a short-lived embed token (5 minutes)
-    var token = jwt.IssueEmbedToken(tenantId, user.Id, TimeSpan.FromMinutes(5));
-    return Results.Ok(new { token });
-});
+[ApiController]
+[Route("embed")]
+public class EmbedController : ControllerBase
+{
+    private readonly AppDbContext _db;
+    private readonly ITenantContextAccessor _ta;
+    private readonly JwtService _jwt;
+    private readonly ICurrentUserService _users;
+
+    public EmbedController(AppDbContext db, ITenantContextAccessor ta,
+        JwtService jwt, ICurrentUserService users)
+    {
+        _db = db; _ta = ta; _jwt = jwt; _users = users;
+    }
+
+    [HttpPost("token")]
+    public async Task<IActionResult> IssueToken()
+    {
+        // Verify the caller is authorized to embed
+        var tenantId = _ta.Current!.TenantId;
+        var user = await _db.Users.FindAsync(_users.Id);
+        if (user?.Role != "admin" && user?.Role != "owner")
+            return Forbid();
+
+        // Issue a short-lived embed token (5 minutes)
+        var token = _jwt.IssueEmbedToken(tenantId, user.Id, TimeSpan.FromMinutes(5));
+        return Ok(new { token });
+    }
+}
 ```
 
 The customer's frontend uses this token in the iframe URL:
